@@ -66,7 +66,7 @@ def main() -> int:
         print(f"quote {symbol}: bid {quote.bid} ask {quote.ask} band {quote.floor}-{quote.ceiling}")
 
         print("1) cancel test")
-        far = Order("BUY", 1, tick(max(quote.floor, quote.bid - 5.0)), "smoke-cancel")
+        far = Order("BUY", 1, tick(max(quote.floor or 0.0, quote.bid - 5.0)), "smoke-cancel")
         cl_ord_id = broker.place(far)
         status = broker.wait(cl_ord_id, 5.0, statuses={"New", "Rejected"})
         terminal, status = broker.cancel(cl_ord_id)

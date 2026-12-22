@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from papertrade.calibrum.broker import Broker
-from papertrade.calibrum.execution import Order, order_price, phase
+from papertrade.calibrum.execution import Order, order_price, phase, quote_issue
 from papertrade.calibrum.quotes import KafkaQuotes
 from papertrade.calibrum.runner import now_ict
 from papertrade.calibrum.smoke import show
@@ -42,11 +42,11 @@ def main() -> int:
             quote = None
             for _ in range(30):
                 quote = quotes.quote(symbol)
-                if quote is not None:
+                if quote_issue(quote, window) is None:
                     break
                 time.sleep(1.0)
-            if quote is None:
-                print("refusing: no Kafka quote")
+            if quote is None or quote_issue(quote, window):
+                print(f"refusing: {quote_issue(quote, window) or 'the order window closed'}")
                 return 4
             side = "SELL" if held > 0 else "BUY"
             order = Order(side, abs(held), order_price(side, quote, window, 0.3), "flatten")

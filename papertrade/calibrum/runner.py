@@ -30,7 +30,7 @@ WORKSPACE = Path(__file__).resolve().parents[2]
 if str(WORKSPACE) not in sys.path:
     sys.path.insert(0, str(WORKSPACE))
 
-from papertrade.calibrum.execution import phase, plan  # noqa: E402
+from papertrade.calibrum.execution import NO_BAND, NO_QUOTE, phase, plan, quote_issue  # noqa: E402
 from papertrade.calibrum.feed import FUTURES, INDEX, DnseFeed  # noqa: E402
 from src.domain.strategy.calendar_rules import is_trading_day  # noqa: E402
 from src.lab.calibrum_1m import live  # noqa: E402
@@ -44,6 +44,10 @@ CANCEL_AFTER_S = 8.0
 INDEX_GRACE_S = 10.0
 # After an order ends, REST may still show the old position for a few seconds (REBUILD_NOTES #22).
 SETTLE_S = 3.0
+# PaperTrade rejects while it has no price band; an immediate retry loops (REBUILD_NOTES section 3).
+REJECT_BACKOFF_S = 30.0
+# A missing quote is reported once it has lasted this long (the first quote takes a moment after subscribing).
+QUOTE_GRACE_S = 10.0
 ABANDON_CLOSED_S = 120.0
 # While the position already matches the vote, REST is read this often (margin check included).
 QUIET_READ_S = 30.0
@@ -86,6 +90,8 @@ class Runner:
         self.last_account = None
         self.last_read = 0.0
         self.blocked_by: str | None = None
+        self.quote_bad_since: float | None = None
+        self.last_error: str | None = None
 
     def block(self, reason: str | None) -> bool:
         """Journal a block reason only when it changes; returns whether trading is blocked."""
@@ -93,7 +99,17 @@ class Runner:
             self.journal.write("blocked" if reason else "unblocked", reason=reason or self.blocked_by)
             self.blocked_by = reason
         return reason is not None
-        self.last_error: str | None = None
+
+    def check_quote(self, issue: str | None) -> None:
+        """Show in health and the journal that orders cannot be priced, once it has lasted QUOTE_GRACE_S."""
+        if issue is None:
+            self.quote_bad_since = None
+            self.block(None)
+            return
+        if self.quote_bad_since is None:
+            self.quote_bad_since = time.time()
+        if time.time() - self.quote_bad_since >= QUOTE_GRACE_S:
+            self.block(issue)
 
     @property
     def halted(self) -> bool:
@@ -143,8 +159,10 @@ class Runner:
             reason = "DNSE futures feed stale"
         else:
             reason = None
-        if self.block(reason):
-            return
+        # A quote problem is cleared by the next good quote below, not here.
+        if reason or phase(now) == "closed" or self.blocked_by not in (NO_QUOTE, NO_BAND):
+            if self.block(reason):
+                return
 
         if self.pending is not None:
             cl_ord_id, sent = self.pending
@@ -164,7 +182,7 @@ class Runner:
                 self.journal.write("abandon", id=cl_ord_id, status=status)
                 self.pending = None
             if self.pending is None:
-                self.settle_until = time.time() + SETTLE_S
+                self.settle_until = time.time() + (REJECT_BACKOFF_S if status == "Rejected" else SETTLE_S)
             return
         if time.time() < self.settle_until:
             return
@@ -177,6 +195,7 @@ class Runner:
         self.last_account, self.last_read = account, time.time()
         self.quotes.follow(symbol)
         quote = self.quotes.quote(symbol)
+        self.check_quote(quote_issue(quote, phase(now)))
         order = plan(self.targets.vote, self.qty, account, quote, now, broker.max_placeable)
         if order is None:
             return

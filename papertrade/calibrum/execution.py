@@ -14,7 +14,7 @@ clock, and returns at most one order. Rules, in order:
    A held position is never topped up, so size is set at entry.
 
 Prices: in continuous trading a LIMIT a few ticks through the book (BUY at
-ask + cross, SELL at bid - cross), held inside the band; in the closing
+ask + cross, SELL at bid - cross), held inside the band when it is known; in the closing
 auction the band edge (BUY at ceiling, SELL at floor), which fills at the
 auction price.
 """
@@ -35,13 +35,17 @@ TICK = Decimal("0.1")
 CONTINUOUS = ((time(9, 0), time(11, 30)), (time(13, 0), time(14, 30)))
 AUCTION = (time(14, 30), time(14, 44, 30))
 
+NO_QUOTE = "no usable Kafka quote"
+NO_BAND = "no ceiling/floor for the closing auction"
+
 
 @dataclass(frozen=True)
 class Quote:
     bid: float
     ask: float
-    ceiling: float
-    floor: float
+    # The day's price limits; None when no source gave them. Only the closing auction needs them.
+    ceiling: float | None
+    floor: float | None
 
 
 @dataclass(frozen=True)
@@ -75,12 +79,25 @@ def tick(price: float) -> float:
     return float(Decimal(str(price)).quantize(TICK, rounding=ROUND_HALF_UP))
 
 
+def quote_issue(quote: Quote | None, window: str) -> str | None:
+    """Why no order can be priced in this window, or None."""
+    if window == "closed":
+        return None
+    if quote is None:
+        return NO_QUOTE
+    if window == "auction" and (quote.ceiling is None or quote.floor is None):
+        return NO_BAND
+    return None
+
+
 def order_price(side: str, quote: Quote, window: str, cross: float) -> float:
     if window == "auction":
         return tick(quote.ceiling if side == "BUY" else quote.floor)
     if side == "BUY":
-        return tick(min(quote.ask + cross, quote.ceiling))
-    return tick(max(quote.bid - cross, quote.floor))
+        price = quote.ask + cross
+        return tick(price if quote.ceiling is None else min(price, quote.ceiling))
+    price = quote.bid - cross
+    return tick(price if quote.floor is None else max(price, quote.floor))
 
 
 def margin_per_contract(price: float, ratio: float) -> float:
@@ -100,7 +117,7 @@ def plan(
     if account.working_orders:
         return None
     window = phase(now)
-    if window == "closed" or quote is None:
+    if window == "closed" or quote is None or quote_issue(quote, window):
         return None
     position = account.position
 
